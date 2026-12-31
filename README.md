@@ -63,6 +63,7 @@ removal. See [installation and cleanup](docs/installation.md#inspect-and-reclaim
 - [GitHub publishing](docs/github-promotions.md): destination setup, category indexes, and recovery.
 - [Troubleshooting](docs/troubleshooting.md): diagnostics and recovery.
 - [Development](docs/development.md): architecture, safety guarantees, tests, and CI.
+- [Contributing](.github/CONTRIBUTING.md) — get maintainer approval on the issue before starting a patch.
 
 ## Live artifact index
 
