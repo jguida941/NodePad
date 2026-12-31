@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -196,13 +200,22 @@ def test_hosted_ci_is_explicit_and_preserves_release_admission():
         'git merge-base --is-ancestor "$BASE" "$REVISION"',
     ):
         assert contract in candidate
+    assert "scope: ${{ steps.scope.outputs.scope }}" in candidate
     for job in ("core-cli", "gui", "web-source", "package", "repository-boot-canary"):
         job_body = re.split(r"\n  [\w-]+:\n", workflow.split(f"  {job}:\n", 1)[1], 1)[0]
         assert "needs: candidate" in job_body
         assert "ref: ${{ needs.candidate.outputs.revision }}" in job_body
+        if job == "package":
+            assert "\n    if:" not in job_body
+            assert "python -m pytest tests/test_documentation.py" in job_body
+        else:
+            assert "if: needs.candidate.outputs.scope != 'readme'" in job_body
     gate = workflow.split("  release-gate:\n", 1)[1]
-    for required in ("CANDIDATE", "CORE_CLI", "GUI", "WEB_SOURCE", "PACKAGE", "CANARY"):
-        assert 'test "$' + required + '" = success' in gate
+    assert "if: always()" in gate
+    assert "SCOPE: ${{ needs.candidate.outputs.scope }}" in gate
+    for job in ("candidate", "core-cli", "gui", "web-source", "package", "repository-boot-canary"):
+        name = "CANARY" if job == "repository-boot-canary" else job.upper().replace("-", "_")
+        assert name + ": ${{ needs." + job + ".result }}" in gate
     for contract in (
         'test "$(git rev-parse HEAD)" = "$REVISION"',
         """test "$(git rev-parse 'HEAD^{tree}')" = "$TREE" """.rstrip(),
@@ -210,3 +223,62 @@ def test_hosted_ci_is_explicit_and_preserves_release_admission():
         'test "$(git ls-remote --heads origin refs/heads/main | cut -f1)" = "$BASE"',
     ):
         assert contract in gate
+
+
+def ci_step(name, cwd, **env):
+    """Run the actual Linux workflow step, without a GitHub runner."""
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    step = workflow.split(f"      - name: {name}\n", 1)[1]
+    block = step.split("        run: |\n", 1)[1]
+    script = textwrap.dedent(re.split(r"\n {0,9}\S", block, maxsplit=1)[0])
+    return subprocess.run(["bash", "-ec", script], cwd=cwd, env={"PATH": os.environ["PATH"], **env})
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The release jobs run on Ubuntu")
+def test_only_a_root_readme_edit_gets_the_shorter_check(tmp_path):
+    def git(*args, data=""):
+        return subprocess.check_output(
+            ["git", *args], input=data, cwd=tmp_path, text=True, env={"PATH": os.environ["PATH"]}
+        ).strip()
+
+    git("init", "-q")
+    original = git("hash-object", "-w", "--stdin", data="original")
+    edited = git("hash-object", "-w", "--stdin", data="edited")
+    base = git("mktree", data=f"100644 blob {original}\tREADME.md\n")
+    output = tmp_path / "output"
+
+    def scope(*paths, mode="100644"):
+        entries = "".join(f"{mode} blob {edited}\t{path}\n" for path in paths)
+        output.write_text("")
+        ci_step(
+            "Select checks", tmp_path, BASE=base, REVISION=git("mktree", data=entries),
+            GITHUB_OUTPUT=str(output),
+        ).check_returncode()
+        return output.read_text().strip()
+
+    assert scope("README.md") == "scope=readme"
+    assert scope("README.md", "app.py") == "scope=full"
+    assert scope("README.md", "other.md") == "scope=full"
+    assert scope("README.md", mode="100755") == "scope=full"
+    assert scope("README.md", mode="120000") == "scope=full"
+    assert scope("renamed.md") == "scope=full"
+    assert scope() == "scope=full"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The release jobs run on Ubuntu")
+@pytest.mark.parametrize("scope,expected", [("readme", "skipped"), ("full", "success")])
+def test_release_gate_requires_the_exact_job_results(tmp_path, scope, expected):
+    results = dict.fromkeys(("CORE_CLI", "GUI", "WEB_SOURCE", "CANARY"), expected)
+    results.update(CANDIDATE="success", PACKAGE="success")
+
+    def accepts(**changes):
+        env = {"SCOPE": scope, **results, **changes}
+        return ci_step("Check required results", tmp_path, **env).returncode == 0
+
+    assert accepts()
+    assert not accepts(SCOPE="")
+    assert not accepts(SCOPE="unknown")
+    for job, required in results.items():
+        for wrong in ("", "failure", "cancelled", "abandoned", "skipped", "success"):
+            if wrong != required:
+                assert not accepts(**{job: wrong})
