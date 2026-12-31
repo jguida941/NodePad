@@ -22,6 +22,7 @@ jobs:
       revision: ${{ steps.identity.outputs.revision }}
       tree: ${{ steps.identity.outputs.tree }}
       base: ${{ steps.identity.outputs.base }}
+      scope: ${{ steps.scope.outputs.scope }}
     steps:
       - name: Require an explicit development qualification
         env:
@@ -55,9 +56,26 @@ jobs:
           git merge-base --is-ancestor "$BASE" "$REVISION"
           printf 'revision=%s\ntree=%s\nbase=%s\n' "$REVISION" "$tree" "$BASE" >> "$GITHUB_OUTPUT"
           printf 'Candidate: %s\n\nTree: %s\n\nRelease base: %s\n' "$REVISION" "$tree" "$BASE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Select checks
+        id: scope
+        env:
+          BASE: ${{ steps.identity.outputs.base }}
+          REVISION: ${{ steps.identity.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Match exactly one modified, non-executable regular file in the entire diff.
+          changes=$(git diff --raw --no-renames "$BASE" "$REVISION" --)
+          readme_edit='^:100644 100644 [0-9a-f]+ [0-9a-f]+ M[[:blank:]]README[.]md$'
+          scope=full
+          if [[ "$changes" =~ $readme_edit ]]; then
+            scope=readme
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
 
   core-cli:
     needs: candidate
+    if: needs.candidate.outputs.scope != 'readme'
     name: Core and CLI (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
       fail-fast: false
@@ -79,6 +97,7 @@ jobs:
 
   gui:
     needs: candidate
+    if: needs.candidate.outputs.scope != 'readme'
     name: GUI (${{ matrix.os }}, Python 3.14)
     strategy:
       fail-fast: false
@@ -109,6 +128,7 @@ jobs:
 
   web-source:
     needs: candidate
+    if: needs.candidate.outputs.scope != 'readme'
     name: Web source formatting and lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -150,6 +170,7 @@ jobs:
           python-version: "3.14"
           cache: pip
       - run: python -m pip install -e ".[test]"
+      - run: python -m pytest tests/test_documentation.py
       - run: python -m build
       - run: python -m pytest -m packaging
       - run: python -m venv /tmp/nodepad-base
@@ -162,6 +183,7 @@ jobs:
 
   repository-boot-canary:
     needs: candidate
+    if: needs.candidate.outputs.scope != 'readme'
     name: Repository boot canary (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -210,8 +232,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every matrix and artifact job
+      - name: Check required results
         env:
+          SCOPE: ${{ needs.candidate.outputs.scope }}
           CANDIDATE: ${{ needs.candidate.result }}
           CORE_CLI: ${{ needs.core-cli.result }}
           GUI: ${{ needs.gui.result }}
@@ -221,11 +244,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$CANDIDATE" = success
-          test "$CORE_CLI" = success
-          test "$GUI" = success
-          test "$WEB_SOURCE" = success
           test "$PACKAGE" = success
-          test "$CANARY" = success
+          case "$SCOPE" in
+            full) expected=success ;;
+            readme) expected=skipped ;;
+            *) echo "Unknown check scope" >&2; exit 1 ;;
+          esac
+          test "$CORE_CLI" = "$expected"
+          test "$GUI" = "$expected"
+          test "$WEB_SOURCE" = "$expected"
+          test "$CANARY" = "$expected"
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.candidate.outputs.revision }}
@@ -235,6 +263,7 @@ jobs:
           REVISION: ${{ needs.candidate.outputs.revision }}
           TREE: ${{ needs.candidate.outputs.tree }}
           BASE: ${{ needs.candidate.outputs.base }}
+          SCOPE: ${{ needs.candidate.outputs.scope }}
         shell: bash
         run: |
           set -euo pipefail
@@ -243,4 +272,4 @@ jobs:
           test "$(git ls-remote --heads origin refs/heads/development | cut -f1)" = "$REVISION"
           test "$(git ls-remote --heads origin refs/heads/main | cut -f1)" = "$BASE"
           git merge-base --is-ancestor "$BASE" "$REVISION"
-          printf '## Qualified release candidate\n\nCommit: %s\n\nTree: %s\n\nMain base: %s\n\nAll gates passed. Promote only this unchanged revision through a reviewed PR.\n' "$REVISION" "$TREE" "$BASE" >> "$GITHUB_STEP_SUMMARY"
+          printf '## Checks passed (%s)\n\nCommit: %s\n\nTree: %s\n\nMain base: %s\n\nPromote only this unchanged revision through a reviewed PR.\n' "$SCOPE" "$REVISION" "$TREE" "$BASE" >> "$GITHUB_STEP_SUMMARY"

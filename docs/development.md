@@ -114,17 +114,23 @@ to start qualification, or run this command with the release PR number:
 gh pr ready <pr-number>
 ```
 
-This is the single explicitly requested full qualification run. Do not start a
-second run just because a job is queued. Retry failed jobs only when the revision is
-unchanged and the failure was transient. For a code correction, commit the repair,
-convert the PR to a draft, and mark it ready again to qualify the new batch.
-No required checks may be skipped.
+Do not start a second run just because a job is queued. Retry a transient
+failure only while the candidate and main base are unchanged. For a code
+correction, commit the repair, convert the PR to a draft, and mark it ready
+again to qualify the new batch.
+
+A change to the contents of the root `README.md` alone runs documentation tests
+and the Linux package job. The README supplies the package description. Every
+other change, including a rename, mode change, or edit to a second file, runs
+the full matrix. The workflow compares the entire batch with main, not just
+the last commit.
 
 The workflow binds the PR head to the current development commit and the PR base
 to the current main commit. It verifies that GitHub's test merge has the same tree
-as the PR head, then runs the matrix against the exact head commit. The Release
-gate verifies every required job, the tree, and that neither branch moved. A
-cancelled, skipped, failed, or stale run does not qualify a release.
+as the PR head, then runs the selected checks against the exact head commit.
+The Release gate verifies the expected results, the tree, and that neither
+branch moved. A missing, skipped, cancelled or failed required job blocks
+promotion. The run summary identifies the scope (`readme` or `full`).
 
 Record the passing run URL, exact candidate commit, tree, main base and version
 in the PR. Review the diff and verify
@@ -140,7 +146,7 @@ absence of a workflow run as a passing check.
 
 ## Continuous integration
 
-The manually requested release qualification runs:
+The full release qualification runs:
 
 - core, CLI, web, documentation, and safety tests on Linux, macOS, and Windows with Python 3.10,
   3.12, and 3.14;
